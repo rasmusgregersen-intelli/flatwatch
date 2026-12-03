@@ -14,6 +14,7 @@ Brug:
 Miljøvariabler: NTFY_TOPIC (påkrævet for notifikationer), NTFY_SERVER (valgfri, standard https://ntfy.sh)
 """
 import json
+import math
 import os
 import re
 import sys
@@ -108,13 +109,13 @@ def commute_times(x, cfg, cache):
 
 
 def ntfy(title, message, click=None, priority=3, tags=None):
+    """Et tryk på notifikationen åbner hele beskeden i ntfy-appen; click bliver kun til knappen "Åbn på Flatfox"."""
     topic = os.environ.get("NTFY_TOPIC")
     if not topic:
         print("[ntfy] NTFY_TOPIC mangler, springer notifikation over:", title)
         return False
     body = {"topic": topic, "title": title, "message": message, "priority": priority, "tags": tags or []}
     if click:
-        body["click"] = click
         body["actions"] = [{"action": "view", "label": "Åbn på Flatfox", "url": click}]
     server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
     req = urllib.request.Request(
@@ -167,9 +168,18 @@ def listing_text(x):
     return f"{x.get('description_title') or ''} {x.get('description') or ''}"
 
 
-def map_listing(x):
-    """flatscore.from_flatfox plus nogle tilføjelser: Kreis 5 og opvaskemaskine fra tekst."""
+def haversine_km(lat1, lon1, lat2, lon2):
+    """Afstand i luftlinje i km."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * 6371.0088 * math.asin(math.sqrt(a))
+
+
+def map_listing(x, hb=None):
+    """flatscore.from_flatfox plus nogle tilføjelser: Kreis 5, opvaskemaskine fra tekst og km i luftlinje til hb (lat, lon)."""
     listing, meta = flatscore.from_flatfox(x)
+    lat, lon = x.get("latitude"), x.get("longitude")
+    listing["hb_km"] = None if hb is None or lat is None or lon is None else round(haversine_km(lat, lon, *hb), 2)
     text = listing_text(x)
     if x.get("zipcode") == 8005:
         listing["area"] = "kreis5"
@@ -232,7 +242,7 @@ def draft_message(x, flags):
     return " ".join(parts)
 
 
-POINT_LABELS = {"balcony": "balkon", "location": "beliggenhed", "price": "pris", "size": "størrelse",
+POINT_LABELS = {"balcony": "balkon", "location": "beliggenhed", "distance": "HB-afstand", "price": "pris", "size": "størrelse",
                 "floor": "etage", "date": "indflytning", "building": "bygning", "standard": "standard"}
 
 
@@ -255,7 +265,8 @@ def build_notification(x, listing, meta, result, flags, score_cfg):
         meta.get("address") or "(adresse mangler)",
         f"Etage: {listing['floor'] if listing['floor'] is not None else '?'} | balkon: {'ja' if listing['balcony'] else 'nej'} | "
         f"opvask: {listing['dishwasher']} | vask: {listing['washing']}",
-        f"Indflytning: {listing['move_in'] or 'ikke angivet'} | område: {listing['area']}",
+        f"Indflytning: {listing['move_in'] or 'ikke angivet'} | område: {listing['area']} | "
+        f"HB: {'?' if listing.get('hb_km') is None else format(listing['hb_km'], '.1f') + ' km'}",
     ]
     w, k = listing.get("work_min"), listing.get("kat_min")
     if w is None and k is None:
@@ -284,7 +295,7 @@ def evaluate(x, score_cfg, cfg=None, cache=None):
     reason = is_candidate(x)
     if reason:
         return None, f"skip: {reason}"
-    listing, meta = map_listing(x)
+    listing, meta = map_listing(x, score_cfg["distance"].get("hb"))
     result = flatscore.score_listing(listing, score_cfg)
     if cache is not None and result["verdict"] in ("send", "review"):
         listing.update(commute_times(x, cfg, cache))
@@ -541,18 +552,66 @@ def selftest_points(score_cfg, listing, meta, result):
     lines = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1].split("\n")
     i = next(i for i, l in enumerate(lines) if l.startswith("Point: "))
     assert lines[i - 1].startswith("Rejse:") and sum(l.startswith("Point: ") for l in lines) == 1, lines
-    parts = re.findall(r"([a-zæøå]+) (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", lines[i])
-    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "pris", "størrelse", "etage", "indflytning", "bygning", "standard"], lines[i]
-    assert [float(p[2]) for p in parts] == [20, 20, 15, 10, 10, 10, 10, 5], lines[i]
-    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "20", lines[i]  # SAMPLE har balkon
-    # maks følger den anvendte config: balkon 40 af sum 120 = 33
+    parts = re.findall(r"([A-Za-zæøå-]+) (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", lines[i])
+    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "HB-afstand", "pris", "størrelse", "etage", "indflytning", "bygning", "standard"], lines[i]
+    assert [float(p[2]) for p in parts] == [18.2, 18.2, 9.1, 13.6, 9.1, 9.1, 9.1, 9.1, 4.5], lines[i]  # vægt * 100 / 110
+    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "18.2", lines[i]  # SAMPLE har balkon
+    assert parts[2][1] == "9.1", lines[i]  # SAMPLE ligger 2.44 km fra HB: fuld score
+    # maks følger den anvendte config: balkon 40 af sum 130 = 30.8
     heavy = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": 40}}
     heavy_line = build_notification(SAMPLE, listing, meta, flatscore.score_listing(listing, heavy), {}, heavy)[1]
-    assert "balkon 33.3/33.3," in heavy_line, heavy_line
+    assert "balkon 30.8/30.8," in heavy_line, heavy_line
     for bw in range(1, 61):  # afrunding: point må aldrig overstige maks, uanset vægte
         cfg_w = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": bw}}
         line = build_notification(SAMPLE, listing, meta, flatscore.score_listing(listing, cfg_w), {}, cfg_w)[1].split("\n")[i]
         assert all(float(a) <= float(b) for a, b in re.findall(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", line)), (bw, line)
+
+
+def selftest_distance(score_cfg):
+    hb = score_cfg["distance"]["hb"]
+    assert haversine_km(*hb, *hb) == 0
+    assert 0.99 < haversine_km(hb[0] + 0.009, hb[1], *hb) < 1.01  # 0.009 breddegrader er ca. 1 km
+    (listing, meta, result), _ = evaluate(SAMPLE, score_cfg)
+    assert listing["hb_km"] == 2.44 and result["parts"]["distance"]["score"] == 1, listing
+    assert "| HB: 2.4 km" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+    at = lambda km: flatscore.score_listing({**listing, "hb_km": km}, score_cfg)["parts"]["distance"]["score"]
+    assert [at(km) for km in (2.5, 3.25, 4.0, 5.0)] == [1, 0.5, 0, 0]
+    # uden koordinater: neutral 0.5, advarsel og "HB: ?" i beskeden
+    (listing, meta, result), _ = evaluate({**SAMPLE, "latitude": None, "longitude": None}, score_cfg)
+    assert listing["hb_km"] is None and result["parts"]["distance"]["score"] == 0.5, listing
+    assert any("HB" in w for w in result["warnings"]), result["warnings"]
+    msg = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+    assert "| HB: ?" in msg and "HB-afstand 4.5/9.1" in msg, msg
+    # uden hb i config men med annoncens koordinater: samme neutrale udfald, intet crash
+    no_hb = {**score_cfg, "distance": {k: v for k, v in score_cfg["distance"].items() if k != "hb"}}
+    (listing, meta, result), _ = evaluate(SAMPLE, no_hb)
+    assert listing["hb_km"] is None and result["parts"]["distance"]["score"] == 0.5, listing
+    assert any("Afstand til HB mangler" in w for w in result["warnings"]), result["warnings"]
+
+
+def selftest_ntfy():
+    """Et tryk skal åbne ntfy, ikke Flatfox: intet "click" i JSON-kroppen, men stadig view-knappen."""
+    import contextlib, io
+    sent = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append((req.full_url, json.loads(req.data)))
+        return contextlib.closing(io.BytesIO(b"{}"))
+
+    real_open, real_env = urllib.request.urlopen, {k: os.environ.get(k) for k in ("NTFY_TOPIC", "NTFY_SERVER")}
+    urllib.request.urlopen = fake_urlopen
+    os.environ.update(NTFY_TOPIC="selftest-topic", NTFY_SERVER="http://ntfy.invalid")
+    try:
+        assert ntfy("t", "m", "https://flatfox.ch/x/", 4, ["house"]) is True
+        assert ntfy("t2", "m2") is True
+    finally:
+        urllib.request.urlopen = real_open
+        for k, v in real_env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    (url, body), (_, plain) = sent
+    assert url == "http://ntfy.invalid/" and body["topic"] == "selftest-topic" and body["message"] == "m", sent
+    assert "click" not in body and "click" not in plain and "actions" not in plain, sent
+    assert body["actions"] == [{"action": "view", "label": "Åbn på Flatfox", "url": "https://flatfox.ch/x/"}], body
 
 
 def selftest_testlisting(cfg, score_cfg):
@@ -639,6 +698,8 @@ def selftest():
     assert evaluate({**SAMPLE, "zipcode": 8005, "description": "Kitchen with dishwasher"}, score_cfg)[0][0]["area"] == "kreis5"
     assert extract_pks([{"pk": 5}, {"pk": 6}]) == [5, 6] and extract_pks({"results": [{"pk": 7}]}) == [7]
     selftest_points(score_cfg, listing, meta, result)
+    selftest_distance(score_cfg)
+    selftest_ntfy()
     selftest_commute(cfg, score_cfg)
     selftest_testlisting(cfg, score_cfg)
     print("\nselftest ok")

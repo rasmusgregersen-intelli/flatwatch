@@ -12,14 +12,16 @@ listing.json:
     (wiedikon | altwiedikon | enge | altstetten | kreis4 | other), building
     (altbau | saniert | mid | neubau | unknown), dishwasher (yes | no | unknown),
     washing (unit | shared | none), landlord (mgmt | private | takeover),
-    work_min, kat_min (valgfri; minutter med offentlig transport til de to kontorer), balcony, lift, temporary (bool)
+    work_min, kat_min (valgfri; minutter med offentlig transport til de to kontorer),
+    hb_km (valgfri; km i luftlinje til Zürich HB), balcony, lift, temporary (bool)
 """
 import json
 import sys
 
 DEFAULT_CONFIG = {
-    "weights": {"balcony": 20, "location": 20, "price": 15, "size": 10,
+    "weights": {"balcony": 20, "location": 20, "distance": 10, "price": 15, "size": 10,
                 "floor": 10, "date": 10, "building": 10, "standard": 5},
+    "distance": {"full_km": 2.5, "zero_km": 4.0},  # luftlinje til Zürich HB: fuld score til og med full_km, 0 fra zero_km
     "thresholds": {"send": 70, "review": 55},
     "rent_cap_chf": 2500,
     "area_scores": {"wiedikon": 90, "altwiedikon": 85, "enge": 90, "altstetten": 70, "kreis4": 60, "other": 0},
@@ -74,6 +76,11 @@ def _commute_score(minutes):
     return 0.5 if minutes is None else _clamp(1 - (minutes - 10) / 30, 0, 1)
 
 
+def _distance_score(km, d):
+    """1.0 til og med full_km, lineært ned til 0.0 ved zero_km. Ukendt afstand er neutral."""
+    return 0.5 if km is None else _clamp((d["zero_km"] - km) / (d["zero_km"] - d["full_km"]), 0, 1)
+
+
 def load_config(path=None):
     """Læs config fra artifactens eksport. Manglende nøgler falder tilbage til standard."""
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -123,6 +130,8 @@ def score_listing(L, cfg=None):
         warns.append("Husleje eller areal mangler: prisscore er neutral")
     if L.get("work_min") is None or L.get("kat_min") is None:
         warns.append("Rejsetid mangler: pendlerscore er neutral")
+    if L.get("hb_km") is None:
+        warns.append("Afstand til HB mangler: afstandsscore er neutral")
     if area == "kreis4":
         warns.append("Kreis 4: tjek afstand til Langstrasse på kortet")
 
@@ -136,6 +145,7 @@ def score_listing(L, cfg=None):
     raw = {
         "balcony": 1.0 if L.get("balcony") else 0.0,
         "location": loc_s,
+        "distance": _distance_score(L.get("hb_km"), cfg["distance"]),
         "price": price_s,
         "size": size_s,
         "floor": _floor_score(L.get("floor"), L.get("lift")),
@@ -163,13 +173,13 @@ def score_listing(L, cfg=None):
 ZENTRAL = {
     "rent": 2189, "rooms": 2.5, "sqm": 62, "floor": 2, "move_in": "2026-12-01", "area": "wiedikon",
     "building": "unknown", "dishwasher": "yes", "washing": "shared", "landlord": "takeover",
-    "balcony": True, "lift": True, "temporary": False,
+    "balcony": True, "lift": True, "temporary": False, "hb_km": 2.0,
 }
 
 
 def _selftest():
     r = score_listing(ZENTRAL)
-    assert r["total"] == 76.4 and r["verdict"] == "send", r
+    assert r["total"] == 78.6 and r["verdict"] == "send", r
     assert score_listing({**ZENTRAL, "dishwasher": "unknown"})["verdict"] == "review"
     assert score_listing({**ZENTRAL, "dishwasher": "no"})["verdict"] == "out"
     assert score_listing({**ZENTRAL, "rent": 2600})["verdict"] == "out"
@@ -178,6 +188,12 @@ def _selftest():
     assert k4["verdict"] != "out" and k4["total"] < r["total"], k4
     assert score_listing({**ZENTRAL, "move_in": "2027-08-01"})["verdict"] == "out"
     assert score_listing({**ZENTRAL, "floor": 0, "balcony": False, "building": "neubau"})["total"] < r["total"]
+    # HB-afstand: 10/10 til og med 2.5 km, lineært til 0 ved 4.0 km, neutral 0.5 plus advarsel uden koordinater
+    dist = lambda km: score_listing({**ZENTRAL, "hb_km": km})
+    assert [dist(km)["parts"]["distance"]["score"] for km in (0, 2.5, 3.25, 4.0, 6.0)] == [1, 1, 0.5, 0, 0]
+    assert r["parts"]["distance"]["points"] == 9.1 and not any("HB" in w for w in r["warnings"]), r
+    assert dist(None)["parts"]["distance"]["score"] == 0.5 and any("HB" in w for w in dist(None)["warnings"])
+    assert round(r["total"] - dist(4.0)["total"], 1) == 9.1  # vægt 10 af 110
     print("ok", r["total"])
 
 

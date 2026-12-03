@@ -4,7 +4,7 @@ Henter nye Flatfox-annoncer hvert 10. minut, scorer dem med flatscore.py og send
 
 Du får besked når en annonce scorer 55 eller mere og ikke falder på et hårdt filter (husleje over 2.500, under 2 værelser, under 45 m², ingen opvaskemaskine, forkert område, indflytning efter 1. juni 2027, midlertidig). Tausch og korttidsleje frasorteres på tekst. Score 70 og op kommer som SEND, 55-69 som Tjek.
 
-Hver notifikation har en linje "Point:" med annoncens point på balkon, beliggenhed, pris, størrelse, etage, indflytning, bygning og standard, hver ud af delens maks (ud fra vægtene i `flatscore.py`).
+Hver notifikation har en linje "Point:" med annoncens point på balkon, beliggenhed, HB-afstand, pris, størrelse, etage, indflytning, bygning og standard, hver ud af delens maks (ud fra vægtene i `flatscore.py`). Et tryk på notifikationen åbner hele beskeden i ntfy-appen; knappen "Åbn på Flatfox" åbner annoncen.
 
 Hvis annoncen kræver et kodeord (som IWILLVISIT) eller nævner møbler, står det i notifikationen sammen med et kort udkast til beskeden. Udkastet er et tillæg, du sætter foran din gemte standardbesked.
 
@@ -21,7 +21,7 @@ Hvis annoncen kræver et kodeord (som IWILLVISIT) eller nævner møbler, står d
 
 ## Justering
 
-Filtre og områder ligger i `config.json` (søgeområde, rum, maks pris, Kreis 5 på 55) og i `flatscore.py` (vægte og tærskler). Rejsetid med offentlig transport (ankomst kl. 08:00 på næste tirsdag, fra transport.opendata.ch) slås kun op for annoncer, der ellers ville give besked, og caches i `state/commute.json`. Over 30 minutter til enten dit kontor eller Katharinas er et hårdt filter (`max_commute_min` i `flatscore.py`, kan overstyres under `score.hard_filters` i `config.json`). Mislykkes opslaget, får du en advarsel i stedet for et filter. Kontorernes koordinater står under `commute` i `config.json`: dit kontor er Manessestrasse i Zürich uden husnummer (gadens adresse-hit), Katharinas er Pfingstweidstrasse 60.
+Filtre og områder ligger i `config.json` (søgeområde, rum, maks pris, Kreis 5 på 55) og i `flatscore.py` (vægte og tærskler). Rejsetid med offentlig transport (ankomst kl. 08:00 på næste tirsdag, fra transport.opendata.ch) slås kun op for annoncer, der ellers ville give besked, og caches i `state/commute.json`. Over 30 minutter til enten dit kontor eller Katharinas er et hårdt filter (`max_commute_min` i `flatscore.py`, kan overstyres under `score.hard_filters` i `config.json`). Mislykkes opslaget, får du en advarsel i stedet for et filter. Afstanden til Zürich HB måles i luftlinje fra annoncens koordinater (ingen API) og tæller 10 af 110 i vægtene: fuld score til og med 2,5 km, lineært ned til 0 ved 4,0 km, og uden koordinater neutral score plus en advarsel. Grænserne er `distance.full_km` og `distance.zero_km` i `flatscore.py`; de kan overstyres under `score.distance` i `config.json`, hvor HB's koordinater (`hb`) også står. Kontorernes koordinater står under `commute` i `config.json`: dit kontor er Manessestrasse i Zürich uden husnummer (gadens adresse-hit), Katharinas er Pfingstweidstrasse 60.
 
 Fejler Flatfox-kaldet, får du én notifikation om dagen og kørslen står rød i Actions.
 

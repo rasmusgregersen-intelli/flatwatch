@@ -17,6 +17,7 @@
   },
   "score": {
     "area_scores": {"kreis5": 55},
+    "distance": {"hb": [47.37785, 8.54019]},
     "rent_cap_chf": 2500
   }
 }
