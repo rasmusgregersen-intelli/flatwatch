@@ -443,7 +443,7 @@ def selftest_commute(cfg, score_cfg):
         # live opslag: send/review -> to kald, cachet, andet opslag rammer cachen
         cache = {}
         (listing, meta, result), _ = evaluate(SAMPLE, score_cfg, cfg, cache)
-        assert len(calls) == 2 and "date=2026-" in calls[0] and "time=08%3A00" in calls[0] and "isArrivalTime=1" in calls[0]
+        assert len(calls) == 2 and f"date={next_tuesday().isoformat()}" in calls[0] and "time=08%3A00" in calls[0] and "isArrivalTime=1" in calls[0]
         assert (listing["work_min"], listing["kat_min"]) == (18, 24) and cache == {"1": {"work_min": 18, "kat_min": 24}}
         assert result["verdict"] in ("send", "review")
         assert "Rejse: arbejde 18 min | Katharina 24 min" in build_notification(SAMPLE, listing, meta, result, {})[1]
@@ -454,6 +454,11 @@ def selftest_commute(cfg, score_cfg):
         # over 30 min efter opslag: scores ud
         mins[cfg["commute"]["work"]] = 45
         assert evaluate({**SAMPLE, "pk": 2}, score_cfg, cfg, {})[0][2]["verdict"] == "out"
+        # halv fejl: kun det ene opslag lykkes -> intet caches, så det prøves igen
+        cache = {}
+        del mins[cfg["commute"]["kat"]]  # fake giver KeyError for kat
+        evaluate({**SAMPLE, "pk": 5}, score_cfg, cfg, cache)
+        assert cache == {}, cache
         # fejl: advarsel, ikke filtreret, intet caches, "rejsetid ukendt" i beskeden
         http_get_json, calls[:] = broken, []
         cache = {}
