@@ -11,6 +11,10 @@
     "max_price": 2500,
     "max_count": 400
   },
+  "commute": {
+    "work": "47.369107,8.5282",
+    "kat": "47.390422,8.514473"
+  },
   "score": {
     "area_scores": {"kreis5": 55},
     "rent_cap_chf": 2500

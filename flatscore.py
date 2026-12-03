@@ -12,7 +12,7 @@ listing.json:
     (wiedikon | altwiedikon | enge | altstetten | kreis4 | other), building
     (altbau | saniert | mid | neubau | unknown), dishwasher (yes | no | unknown),
     washing (unit | shared | none), landlord (mgmt | private | takeover),
-    bike_min, kat_min (valgfri), balcony, lift, temporary (bool)
+    work_min, kat_min (valgfri; minutter med offentlig transport til de to kontorer), balcony, lift, temporary (bool)
 """
 import json
 import sys
@@ -24,7 +24,7 @@ DEFAULT_CONFIG = {
     "rent_cap_chf": 2500,
     "area_scores": {"wiedikon": 90, "altwiedikon": 85, "enge": 90, "altstetten": 70, "kreis4": 60, "other": 0},
     "hard_filters": {"min_rooms": 2, "min_sqm": 45, "dishwasher_required": True,
-                     "latest_move_in": "2027-06-01", "no_temporary": True},
+                     "latest_move_in": "2027-06-01", "no_temporary": True, "max_commute_min": 30},
 }
 
 BUILDING = {"altbau": 1.0, "saniert": 0.9, "mid": 0.6, "neubau": 0.3, "unknown": 0.6}
@@ -114,17 +114,22 @@ def score_listing(L, cfg=None):
         hard.append(f"Indflytning efter {hf['latest_move_in']}")
     if hf["no_temporary"] and L.get("temporary"):
         hard.append("Midlertidig udlejning")
+    for key, who in (("work_min", "arbejde"), ("kat_min", "Katharina")):
+        if L.get(key) is not None and L[key] > hf["max_commute_min"]:
+            hard.append(f"Rejsetid til {who} {L[key]} min over {hf['max_commute_min']} min")
     if hf["dishwasher_required"] and dish == "unknown":
         warns.append("Opvaskemaskine ikke nævnt: tjek tekst eller spørg udlejer")
     if rent is None or not sqm:
         warns.append("Husleje eller areal mangler: prisscore er neutral")
+    if L.get("work_min") is None or L.get("kat_min") is None:
+        warns.append("Rejsetid mangler: pendlerscore er neutral")
     if area == "kreis4":
         warns.append("Kreis 4: tjek afstand til Langstrasse på kortet")
 
     per_sqm = rent / sqm if rent is not None and sqm else None
     price_s = 0.5 if per_sqm is None else _clamp(1 - (per_sqm - 30) / 20, 0, 1)
     size_s = 0.5 if sqm is None else _clamp((sqm - 45) / 30, 0, 1)
-    commute = (_commute_score(L.get("bike_min")) + _commute_score(L.get("kat_min"))) / 2
+    commute = (_commute_score(L.get("work_min")) + _commute_score(L.get("kat_min"))) / 2
     loc_s = 0.5 * (areas.get(area, 0) / 100) + 0.5 * commute
     std_s = 0.5 * WASHING.get(L.get("washing", "none"), 0) + 0.5 * LANDLORD.get(L.get("landlord", "mgmt"), 0.6)
 

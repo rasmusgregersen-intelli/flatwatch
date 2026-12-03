@@ -18,6 +18,8 @@ Hvis annoncen kræver et kodeord (som IWILLVISIT) eller nævner møbler, står d
 
 ## Justering
 
-Filtre og områder ligger i `config.json` (søgeområde, rum, maks pris, Kreis 5 på 55) og i `flatscore.py` (vægte og tærskler). Fejler Flatfox-kaldet, får du én notifikation om dagen og kørslen står rød i Actions.
+Filtre og områder ligger i `config.json` (søgeområde, rum, maks pris, Kreis 5 på 55) og i `flatscore.py` (vægte og tærskler). Rejsetid med offentlig transport (ankomst kl. 08:00 på næste tirsdag, fra transport.opendata.ch) slås kun op for annoncer, der ellers ville give besked, og caches i `state/commute.json`. Over 30 minutter til enten dit kontor eller Katharinas er et hårdt filter (`max_commute_min` i `flatscore.py`, kan overstyres under `score.hard_filters` i `config.json`). Mislykkes opslaget, får du en advarsel i stedet for et filter. Kontorernes koordinater står under `commute` i `config.json`: dit kontor er Manessestrasse i Zürich uden husnummer (gadens adresse-hit), Katharinas er Pfingstweidstrasse 60.
+
+Fejler Flatfox-kaldet, får du én notifikation om dagen og kørslen står rød i Actions.
 
 GitHub slår planlagte workflows fra efter 60 dages inaktivitet i repoet. Kommer der en mail om det, så tænd den igen under Actions.
