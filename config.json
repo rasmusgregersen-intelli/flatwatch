@@ -1,0 +1,18 @@
+{
+  "search": {
+    "offer_type": "RENT",
+    "object_category": "APARTMENT",
+    "west": 8.45,
+    "east": 8.56,
+    "south": 47.34,
+    "north": 47.40,
+    "min_rooms": 2,
+    "max_rooms": 3.5,
+    "max_price": 2500,
+    "max_count": 400
+  },
+  "score": {
+    "area_scores": {"kreis5": 55},
+    "rent_cap_chf": 2500
+  }
+}

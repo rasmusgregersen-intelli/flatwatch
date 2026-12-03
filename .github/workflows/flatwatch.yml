@@ -1,0 +1,49 @@
+name: flatwatch
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # skift til "*/30 * * * *" hvis repoet er privat (gratis kvote: 2000 min/md)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "normal | dump | dry-run | test-notify"
+        default: "normal"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flatwatch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Kør watcher
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          MODE: ${{ github.event.inputs.mode }}
+        run: |
+          case "$MODE" in
+            dump) python flatwatch.py --dump ;;
+            dry-run) python flatwatch.py --dry-run ;;
+            test-notify) python flatwatch.py --test-notify ;;
+            *) python flatwatch.py ;;
+          esac
+      - name: Gem state
+        if: always()
+        run: |
+          git config user.name "flatwatch"
+          git config user.email "flatwatch@users.noreply.github.com"
+          git add state/seen.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "state"
+            git pull --rebase -q || true
+            git push -q || true
+          fi
