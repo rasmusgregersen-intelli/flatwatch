@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "normal | dump | dry-run | test-notify"
+        description: "normal | dump | dry-run | test-notify | test-listing"
         default: "normal"
 
 permissions:
@@ -35,6 +35,7 @@ jobs:
             dump) python flatwatch.py --dump ;;
             dry-run) python flatwatch.py --dry-run ;;
             test-notify) python flatwatch.py --test-notify ;;
+            test-listing) python flatwatch.py --test-listing ;;
             *) python flatwatch.py ;;
           esac
       - name: Gem state

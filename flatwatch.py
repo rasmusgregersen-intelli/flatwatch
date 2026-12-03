@@ -8,6 +8,7 @@ Brug:
     python flatwatch.py --dump        vis hvad API'et returnerer og hvordan første annonce scores (ingen notifikation, ingen state)
     python flatwatch.py --dry-run     som normal kørsel, men uden notifikationer og uden at gemme state
     python flatwatch.py --test-notify send en testbesked til dit ntfy-topic
+    python flatwatch.py --test-listing send 1-2 rigtige nuværende annoncer som "TEST ..." (rører ikke state)
     python flatwatch.py --selftest    offline-test af mapper, filtre og beskedudkast
 
 Miljøvariabler: NTFY_TOPIC (påkrævet for notifikationer), NTFY_SERVER (valgfri, standard https://ntfy.sh)
@@ -231,7 +232,19 @@ def draft_message(x, flags):
     return " ".join(parts)
 
 
-def build_notification(x, listing, meta, result, flags):
+POINT_LABELS = {"balcony": "balkon", "location": "beliggenhed", "price": "pris", "size": "størrelse",
+                "floor": "etage", "date": "indflytning", "building": "bygning", "standard": "standard"}
+
+
+def points_line(result, score_cfg):
+    """'Point: balkon 20/20, ...': point pr. del af scoren ud af delens maks (vægt omregnet til 100)."""
+    weights = score_cfg["weights"]
+    wsum = sum(weights[k] for k in result["parts"]) or 1
+    f = lambda v: f"{round(v, 1):g}"  # samme afrunding for point og maks, så point aldrig overstiger maks
+    return "Point: " + ", ".join(f"{POINT_LABELS[k]} {f(p['points'])}/{f(weights[k] * 100 / wsum)}" for k, p in result["parts"].items())
+
+
+def build_notification(x, listing, meta, result, flags, score_cfg):
     verdict = result["verdict"]
     rooms = listing["rooms"]
     rooms_s = f"{rooms:g} Zi" if rooms else "? Zi"
@@ -249,6 +262,7 @@ def build_notification(x, listing, meta, result, flags):
         lines.append("Rejse: rejsetid ukendt")
     else:
         lines.append(f"Rejse: arbejde {'ukendt' if w is None else f'{w} min'} | Katharina {'ukendt' if k is None else f'{k} min'}")
+    lines.append(points_line(result, score_cfg))
     if result["warnings"]:
         lines.append("Obs: " + "; ".join(result["warnings"]))
     if meta.get("priority_lock_until"):
@@ -359,7 +373,7 @@ def run(dry=False):
         print(pk, result["verdict"], result["total"], meta.get("address"), result["hard"] or "",
               f"rejse {listing.get('work_min')}/{listing.get('kat_min')} min" if "work_min" in listing else "")
         if result["verdict"] in ("send", "review"):
-            title, msg, click, prio, tags = build_notification(x, listing, meta, result, special_flags(x))
+            title, msg, click, prio, tags = build_notification(x, listing, meta, result, special_flags(x), score_cfg)
             if dry:
                 print("  [dry-run]", title, "\n  " + msg.replace("\n", "\n  "), "\n  ", click)
             else:
@@ -375,6 +389,48 @@ def run(dry=False):
         save_state(state)
         save_commute(cache)
     print(f"{sent} notifikationer sendt")
+    return 0
+
+
+def test_listing():
+    """Sender de bedste nuværende send/review-annoncer (og den bedste med særlige forhold) som "TEST ...".
+    Rører hverken seen.json eller commute.json: rejsetid slås kun op for de 1-2 valgte, i en kasseret cache."""
+    cfg, score_cfg = load_config()
+    try:
+        pks = extract_pks(http_get_json(search_url(cfg)))
+        cands = []
+        for x in fetch_listings(pks):
+            ev, _ = evaluate(x, score_cfg)
+            if ev and ev[2]["verdict"] in ("send", "review"):
+                cands.append((ev[2]["total"], x))
+    except Exception as e:
+        print("FEJL:", e)
+        return 1
+    print(f"{len(pks)} annoncer i søgningen, {len(cands)} med send/tjek uden rejsetid")
+    cands.sort(key=lambda c: -c[0])
+    picks = cands[:1]
+    flagged = next((c for c in cands if special_flags(c[1])), None)
+    if flagged is None:
+        print("ingen med særlige forhold lige nu")
+    elif flagged not in picks:
+        picks.append(flagged)
+    sent = 0
+    for _, x in picks:
+        ev, _ = evaluate(x, score_cfg, cfg, {})
+        listing, meta, result = ev
+        if result["verdict"] not in ("send", "review"):
+            print(x.get("pk"), "springes over: scorer", result["verdict"], "med rejsetid", result["hard"])
+            continue
+        title, msg, click, prio, tags = build_notification(x, listing, meta, result, special_flags(x), score_cfg)
+        try:
+            if ntfy("TEST " + title, msg, click, prio, tags):
+                sent += 1
+                print("sendt:", "TEST " + title, "| pk", x.get("pk"))
+        except Exception as e:
+            print("ntfy fejlede:", e)
+    if not sent:
+        print("FEJL: ingen testbesked sendt")
+        return 1
     return 0
 
 
@@ -446,7 +502,7 @@ def selftest_commute(cfg, score_cfg):
         assert len(calls) == 2 and f"date={next_tuesday().isoformat()}" in calls[0] and "time=08%3A00" in calls[0] and "isArrivalTime=1" in calls[0]
         assert (listing["work_min"], listing["kat_min"]) == (18, 24) and cache == {"1": {"work_min": 18, "kat_min": 24}}
         assert result["verdict"] in ("send", "review")
-        assert "Rejse: arbejde 18 min | Katharina 24 min" in build_notification(SAMPLE, listing, meta, result, {})[1]
+        assert "Rejse: arbejde 18 min | Katharina 24 min" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
         # cache-hit: ingen HTTP
         calls.clear()
         evaluate(SAMPLE, score_cfg, cfg, cache)
@@ -465,7 +521,7 @@ def selftest_commute(cfg, score_cfg):
         (listing, meta, result), _ = evaluate(SAMPLE, score_cfg, cfg, cache)
         assert result["verdict"] in ("send", "review") and not result["hard"] and cache == {}
         assert any("Rejsetid" in w for w in result["warnings"]) and listing["work_min"] is None
-        assert "rejsetid ukendt" in build_notification(SAMPLE, listing, meta, result, {})[1]
+        assert "rejsetid ukendt" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
         # uparsbart svar tæller som fejl
         http_get_json = lambda url, tries=3: {"connections": []}
         assert evaluate({**SAMPLE, "pk": 3}, score_cfg, cfg, {})[0][0]["work_min"] is None
@@ -481,6 +537,90 @@ def selftest_commute(cfg, score_cfg):
         http_get_json, COMMUTE_PAUSE = real_get, real_pause
 
 
+def selftest_points(score_cfg, listing, meta, result):
+    lines = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1].split("\n")
+    i = next(i for i, l in enumerate(lines) if l.startswith("Point: "))
+    assert lines[i - 1].startswith("Rejse:") and sum(l.startswith("Point: ") for l in lines) == 1, lines
+    parts = re.findall(r"([a-zæøå]+) (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", lines[i])
+    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "pris", "størrelse", "etage", "indflytning", "bygning", "standard"], lines[i]
+    assert [float(p[2]) for p in parts] == [20, 20, 15, 10, 10, 10, 10, 5], lines[i]
+    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "20", lines[i]  # SAMPLE har balkon
+    # maks følger den anvendte config: balkon 40 af sum 120 = 33
+    heavy = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": 40}}
+    heavy_line = build_notification(SAMPLE, listing, meta, flatscore.score_listing(listing, heavy), {}, heavy)[1]
+    assert "balkon 33.3/33.3," in heavy_line, heavy_line
+    for bw in range(1, 61):  # afrunding: point må aldrig overstige maks, uanset vægte
+        cfg_w = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": bw}}
+        line = build_notification(SAMPLE, listing, meta, flatscore.score_listing(listing, cfg_w), {}, cfg_w)[1].split("\n")[i]
+        assert all(float(a) <= float(b) for a, b in re.findall(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", line)), (bw, line)
+
+
+def selftest_testlisting(cfg, score_cfg):
+    import contextlib, io, tempfile
+    global http_get_json, ntfy, COMMUTE_PAUSE, STATE_PATH, COMMUTE_PATH
+    saved = http_get_json, ntfy, COMMUTE_PAUSE, STATE_PATH, COMMUTE_PATH
+    snap = lambda: [p.stat().st_mtime_ns if p.exists() else None for p in (STATE_PATH.parent, STATE_PATH, COMMUTE_PATH)]
+    real_before = snap()  # save_commute() har COMMUTE_PATH som default-argument, så også de rigtige filer tjekkes
+    plain = "Bright apartment with kitchen with dishwasher."
+    mk = lambda pk, floor, desc=plain: {**SAMPLE, "pk": pk, "floor": floor, "description": desc}
+    best = mk(11, 2)                                     # højest, ingen særlige forhold
+    flag_lo, flag_hi = mk(12, 4, SAMPLE["description"]), mk(15, 3, SAMPLE["description"])
+    low = mk(13, 0)                                      # lavest, ingen flag
+    out = mk(14, 2, "Wohnung ohne Geschirrspüler. IWILLVISIT")  # flag, men out
+    totals = {x["pk"]: evaluate(x, score_cfg)[0][2]["total"] for x in (best, flag_lo, flag_hi, low)}
+    assert totals[11] > totals[15] > totals[12] > totals[13], totals
+    assert evaluate(out, score_cfg)[0][2]["verdict"] == "out" and special_flags(out)
+    calls, sent = [], []
+
+    def make_get(listings):
+        def fake(url, tries=3):
+            calls.append(url)
+            if "/pin/" in url:
+                return {"results": [{"pk": x["pk"]} for x in listings]}
+            if "/public-listing/" in url:
+                return {"results": listings}
+            return {"connections": [{"duration": "00d00:20:00"}]}
+        return fake
+
+    def run_case(listings):
+        calls[:] = []
+        sent[:] = []
+        globals()["http_get_json"] = make_get(listings)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert test_listing() == 0
+        transport = [u for u in calls if u.startswith(TRANSPORT_API)]
+        return buf.getvalue(), transport
+
+    with tempfile.TemporaryDirectory() as tmp:
+        STATE_PATH, COMMUTE_PATH, COMMUTE_PAUSE = Path(tmp) / "seen.json", Path(tmp) / "commute.json", 0
+        ntfy = lambda title, message, click=None, priority=3, tags=None: sent.append((title, message)) or True
+        try:
+            out_txt, transport = run_case([low, flag_lo, out, best, flag_hi])
+            assert len(sent) == 2 and all(t.startswith("TEST ") for t, _ in sent), sent
+            assert "pk 11" in out_txt and "pk 15" in out_txt and "pk 12" not in out_txt and "pk 14" not in out_txt, out_txt
+            assert "IWILLVISIT" in sent[1][1] and "IWILLVISIT" not in sent[0][1], sent
+            assert len(transport) == 4, transport  # 2 pr. valgt annonce, ingen for fejningen
+            # ingen med særlige forhold: kun én annonce, to kald
+            out_txt, transport = run_case([low, best])
+            assert len(sent) == 1 and "ingen med særlige forhold lige nu" in out_txt and len(transport) == 2, (out_txt, transport)
+            # den bedste har selv særlige forhold: sendes kun én gang
+            out_txt, transport = run_case([flag_lo, low])
+            assert len(sent) == 1 and len(transport) == 2 and "ingen med" not in out_txt, (out_txt, transport)
+            # ntfy giver False (intet topic): ingen "sendt:", rc 1
+            ntfy = lambda *a, **k: False
+            calls[:] = []
+            globals()["http_get_json"] = make_get([low, best])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                assert test_listing() == 1
+            assert "sendt:" not in buf.getvalue() and "FEJL: ingen testbesked sendt" in buf.getvalue(), buf.getvalue()
+            assert not STATE_PATH.exists() and not COMMUTE_PATH.exists() and not list(Path(tmp).iterdir())
+        finally:
+            http_get_json, ntfy, COMMUTE_PAUSE, STATE_PATH, COMMUTE_PATH = saved
+    assert snap() == real_before, "test_listing rørte ved state/"
+
+
 def selftest():
     cfg, score_cfg = load_config()
     ev, skip = evaluate(SAMPLE, score_cfg)
@@ -489,7 +629,7 @@ def selftest():
     assert listing["dishwasher"] == "yes" and listing["balcony"] and listing["washing"] == "unit", listing
     flags = special_flags(SAMPLE)
     assert flags == {"code": "IWILLVISIT", "furniture": True}, flags
-    title, msg, click, prio, tags = build_notification(SAMPLE, listing, meta, result, flags)
+    title, msg, click, prio, tags = build_notification(SAMPLE, listing, meta, result, flags, score_cfg)
     assert "IWILLVISIT" in msg and "furniture" in msg and click.startswith("https://flatfox.ch"), msg
     print(title, "\n" + msg)
     for text, expect in [("Tauschwohnung in Zürich", True), ("Zeitlich befristet auf 3 Monate", True), ("Schöne 3-Zimmer-Wohnung", False)]:
@@ -498,7 +638,9 @@ def selftest():
     assert evaluate({**SAMPLE, "description": "Wohnung ohne Geschirrspüler"}, score_cfg)[0][2]["verdict"] == "out"
     assert evaluate({**SAMPLE, "zipcode": 8005, "description": "Kitchen with dishwasher"}, score_cfg)[0][0]["area"] == "kreis5"
     assert extract_pks([{"pk": 5}, {"pk": 6}]) == [5, 6] and extract_pks({"results": [{"pk": 7}]}) == [7]
+    selftest_points(score_cfg, listing, meta, result)
     selftest_commute(cfg, score_cfg)
+    selftest_testlisting(cfg, score_cfg)
     print("\nselftest ok")
     return 0
 
@@ -511,6 +653,8 @@ if __name__ == "__main__":
         sys.exit(dump())
     elif arg == "--dry-run":
         sys.exit(run(dry=True))
+    elif arg == "--test-listing":
+        sys.exit(test_listing())
     elif arg == "--test-notify":
         ntfy("Test fra Flatfox-watcher", "Hvis du ser den her, virker notifikationerne.", tags=["white_check_mark"])
         print("sendt")

@@ -4,6 +4,8 @@ Henter nye Flatfox-annoncer hvert 10. minut, scorer dem med flatscore.py og send
 
 Du får besked når en annonce scorer 55 eller mere og ikke falder på et hårdt filter (husleje over 2.500, under 2 værelser, under 45 m², ingen opvaskemaskine, forkert område, indflytning efter 1. juni 2027, midlertidig). Tausch og korttidsleje frasorteres på tekst. Score 70 og op kommer som SEND, 55-69 som Tjek.
 
+Hver notifikation har en linje "Point:" med annoncens point på balkon, beliggenhed, pris, størrelse, etage, indflytning, bygning og standard, hver ud af delens maks (ud fra vægtene i `flatscore.py`).
+
 Hvis annoncen kræver et kodeord (som IWILLVISIT) eller nævner møbler, står det i notifikationen sammen med et kort udkast til beskeden. Udkastet er et tillæg, du sætter foran din gemte standardbesked.
 
 ## Opsætning
@@ -14,7 +16,8 @@ Hvis annoncen kræver et kodeord (som IWILLVISIT) eller nævner møbler, står d
 4. Under Actions, vælg flatwatch, Run workflow, mode `test-notify`. Telefonen skal bippe.
 5. Kør igen med mode `dump`. Logfilen viser, hvad Flatfox returnerer. Send mig outputtet, hvis noget ser forkert ud, for søgeparametrene i `config.json` er ikke testet mod live-API'et.
 6. Kør med mode `dry-run` og kig på, hvad der ville være sendt.
-7. Første rigtige kørsel markerer alle eksisterende annoncer som set og sender én besked om, at watcheren er i gang. Derefter får du kun nye.
+7. Vil du teste forløbet telefon, Flatfox og besked med rigtige annoncer, så kør mode `test-listing`: den sender op til to nuværende annoncer (den bedst scorende og den bedste med kodeord eller møbler) med "TEST" foran titlen og rører ikke state, så intet bliver markeret som set.
+8. Første rigtige kørsel markerer alle eksisterende annoncer som set og sender én besked om, at watcheren er i gang. Derefter får du kun nye.
 
 ## Justering
 
