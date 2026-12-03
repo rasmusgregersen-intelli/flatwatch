@@ -2,6 +2,7 @@ name: flatwatch
 
 on:
   schedule:
+    # rør denne fil (push til main) hvis planlagte kørsler udebliver efter workflow disable/enable
     - cron: "*/10 * * * *"   # skift til "*/30 * * * *" hvis repoet er privat (gratis kvote: 2000 min/md)
   workflow_dispatch:
     inputs:
