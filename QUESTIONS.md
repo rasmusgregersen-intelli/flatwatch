@@ -14,6 +14,13 @@ Open questions for the owner, one entry each, in this shape:
 
 ## Answered
 
+### 10. Widen the search box north from 47.40 to 47.41?
+- Context: a 3 km circle around HB reaches 47.4048; 47.40 cut a 0.54 km cap.
+- Recommended: yes; covers the full 3 km with ~0.6 km margin, live pins 256 -> 299 (cap 400).
+- Flips if: pins approach max_count 400.
+- If unanswered: north Wipkingen/Unterstrass stay outside the pull.
+- Answer (2026-12-04): yes, applied in 3adbf6b, pushed.
+
 ### 9. Commit the HB-distance travel line and push it to main?
 - Context: branch hb-line; travel line now ends "· HB 0.9 km" (or "HB ?").
 - Recommended: yes; `selftest ok`, `ok 75.5`, `--preview 86605010` shows "dig 12 min · Katharina 19 min · HB 0.9 km".
