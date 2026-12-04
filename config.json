@@ -3,7 +3,7 @@
     "offer_type": "RENT",
     "object_category": "APARTMENT",
     "west": 8.45,
-    "east": 8.56,
+    "east": 8.60,
     "south": 47.34,
     "north": 47.40,
     "min_rooms": 2,
@@ -16,7 +16,7 @@
     "kat": "47.390422,8.514473"
   },
   "score": {
-    "area_scores": {"kreis5": 55},
+    "area_scores": {"kreis5": 55, "other": 40},
     "distance": {"hb": [47.37785, 8.54019]},
     "rent_cap_chf": 2500
   }

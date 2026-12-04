@@ -21,7 +21,7 @@ import sys
 DEFAULT_CONFIG = {
     "weights": {"balcony": 20, "location": 20, "distance": 10, "price": 15, "size": 10,
                 "floor": 10, "date": 10, "building": 10, "standard": 5},
-    "distance": {"full_km": 2.5, "zero_km": 4.0},  # luftlinje til Zürich HB: fuld score til og med full_km, 0 fra zero_km
+    "distance": {"full_km": 1.5, "zero_km": 3.0},  # luftlinje til Zürich HB: fuld score til og med full_km, 0 fra zero_km
     "thresholds": {"send": 70, "review": 55},
     "rent_cap_chf": 2500,
     "area_scores": {"wiedikon": 90, "altwiedikon": 85, "enge": 90, "altstetten": 70, "kreis4": 60, "other": 0},
@@ -55,8 +55,8 @@ def _floor_score(floor, lift):
         s = 0.55
     else:
         s = 0.45
-    if lift and floor >= 4:
-        s = min(1.0, s + 0.1)
+    if lift and floor >= 2:  # elevator: alle etager fra 2. sal og op får fuld score
+        s = 1.0
     return s
 
 
@@ -179,7 +179,7 @@ ZENTRAL = {
 
 def _selftest():
     r = score_listing(ZENTRAL)
-    assert r["total"] == 78.6 and r["verdict"] == "send", r
+    assert r["total"] == 75.5 and r["verdict"] == "send", r
     assert score_listing({**ZENTRAL, "dishwasher": "unknown"})["verdict"] == "review"
     assert score_listing({**ZENTRAL, "dishwasher": "no"})["verdict"] == "out"
     assert score_listing({**ZENTRAL, "rent": 2600})["verdict"] == "out"
@@ -188,12 +188,15 @@ def _selftest():
     assert k4["verdict"] != "out" and k4["total"] < r["total"], k4
     assert score_listing({**ZENTRAL, "move_in": "2027-08-01"})["verdict"] == "out"
     assert score_listing({**ZENTRAL, "floor": 0, "balcony": False, "building": "neubau"})["total"] < r["total"]
-    # HB-afstand: 10/10 til og med 2.5 km, lineært til 0 ved 4.0 km, neutral 0.5 plus advarsel uden koordinater
+    # HB-afstand: 10/10 til og med 1.5 km, lineært til 0 ved 3.0 km, neutral 0.5 plus advarsel uden koordinater
     dist = lambda km: score_listing({**ZENTRAL, "hb_km": km})
-    assert [dist(km)["parts"]["distance"]["score"] for km in (0, 2.5, 3.25, 4.0, 6.0)] == [1, 1, 0.5, 0, 0]
-    assert r["parts"]["distance"]["points"] == 9.1 and not any("HB" in w for w in r["warnings"]), r
+    assert [dist(km)["parts"]["distance"]["score"] for km in (0, 1.5, 2.25, 3.0, 6.0)] == [1, 1, 0.5, 0, 0]
+    assert r["parts"]["distance"]["points"] == 6.1 and not any("HB" in w for w in r["warnings"]), r  # 2.0 km: 0.667 * 9.09
     assert dist(None)["parts"]["distance"]["score"] == 0.5 and any("HB" in w for w in dist(None)["warnings"])
-    assert round(r["total"] - dist(4.0)["total"], 1) == 9.1  # vægt 10 af 110
+    assert round(dist(1.5)["total"] - dist(3.0)["total"], 1) == 9.1  # vægt 10 af 110
+    # etage: elevator giver fuld score fra 2. sal; uden elevator uændret
+    fl = lambda floor, lift: _floor_score(floor, lift)
+    assert fl(5, True) == 1.0 and fl(5, False) == 0.55 and fl(2, True) == 1.0 and fl(1, True) == 0.8 and fl(0, True) == 0.3
     print("ok", r["total"])
 
 

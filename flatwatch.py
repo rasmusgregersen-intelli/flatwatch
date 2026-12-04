@@ -9,6 +9,7 @@ Brug:
     python flatwatch.py --dry-run     som normal kørsel, men uden notifikationer og uden at gemme state
     python flatwatch.py --test-notify send en testbesked til dit ntfy-topic
     python flatwatch.py --test-listing send 1-2 rigtige nuværende annoncer som "TEST ..." (rører ikke state)
+    python flatwatch.py --preview <pk>  vis notifikationen for én annonce med rejsetid, også ved skip/out (sender ikke, rører ikke state)
     python flatwatch.py --selftest    offline-test af mapper, filtre og beskedudkast
 
 Miljøvariabler: NTFY_TOPIC (påkrævet for notifikationer), NTFY_SERVER (valgfri, standard https://ntfy.sh)
@@ -254,40 +255,104 @@ def points_line(result, score_cfg):
     return "Point: " + ", ".join(f"{POINT_LABELS[k]} {f(p['points'])}/{f(weights[k] * 100 / wsum)}" for k, p in result["parts"].items())
 
 
+PLUS_AT, MINUS_AT = 0.75, 0.40  # rå score (0-1) fra og med/til og med hvilken en del bliver til et plus/minus
+AREA_NAMES = {"wiedikon": "Wiedikon", "altwiedikon": "Alt-Wiedikon", "enge": "Enge", "altstetten": "Altstetten",
+              "kreis4": "Kreis 4", "kreis5": "Kreis 5", "other": "uden for de fire"}
+FIXED_WEIGHT = 10  # opvaskemaskine og elevator har ingen egen vægt i scoren; samme vægt som etage
+
+
+DA_MONTHS = ("jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec")
+
+
+def short_date(iso):
+    """'2026-12-17T23:59:59+01:00' -> '17. dec' (datoen som i ISO-strengen, ingen tidszoneomregning)."""
+    d = datetime.fromisoformat(iso)
+    return f"{d.day}. {DA_MONTHS[d.month - 1]}"
+
+
+def plus_minus(listing, result, score_cfg, limit=5):
+    """(plusser, minusser): tekster til notifikationen, højst limit af hver.
+
+    Hver del læses fra result["parts"][k]["score"]; samlede dele (beliggenhed, standard) ud fra deres delsignalers egen
+    rå score og halv vægt. Plus ved >= PLUS_AT, minus ved <= MINUS_AT, ellers udeladt.
+    Rangering: delens vægt gange afstanden fra grænsen, stærkest først."""
+    wt, parts = score_cfg["weights"], result["parts"]
+    L, rows = listing, []
+    km, sqm, rent, fl = L.get("hb_km"), L.get("sqm"), L.get("rent"), L.get("floor")
+
+    def add(weight, raw, plus, minus):  # plus/minus: tekst eller None
+        rows.append((weight, raw, plus, minus))
+
+    add(wt["balcony"], parts["balcony"]["score"], "Balkon", "Ingen balkon")
+    area = L.get("area", "other")
+    name = AREA_NAMES.get(area, area)
+    add(wt["location"] / 2, score_cfg["area_scores"].get(area, 0) / 100, f"Godt område ({name})", f"Svagt område ({name})")
+    for key, who, plus, minus in (("work_min", "arbejde", "Kort til arbejde", "Lang rejse til arbejde"),
+                                  ("kat_min", "Katharina", "Kort til Katharina", "Lang rejse for Katharina")):
+        if L.get(key) is not None:
+            add(wt["location"] / 2, flatscore._commute_score(L[key]), f"{plus} ({L[key]} min)", f"{minus} ({L[key]} min)")
+    if km is not None:
+        add(wt["distance"], parts["distance"]["score"], f"Tæt på HB ({km:.1f} km)", f"Langt fra HB ({km:.1f} km)")
+    if rent is not None and sqm:
+        add(wt["price"], parts["price"]["score"], f"Billigt pr. m² ({rent / sqm:.0f} CHF)", f"Dyrt pr. m² ({rent / sqm:.0f} CHF)")
+    if sqm:
+        add(wt["size"], parts["size"]["score"], f"Rummeligt ({sqm} m²)", f"Småt ({sqm} m²)")
+    if fl is not None:
+        add(wt["floor"], parts["floor"]["score"], f"God etage ({fl}. sal)", "Stueetage" if fl <= 0 else f"Etage {fl} uden elevator")
+    if L.get("move_in"):
+        add(wt["date"], parts["date"]["score"], f"God indflytningsdato ({L['move_in']})", f"Skæv indflytningsdato ({L['move_in']})")
+    if L.get("building") in flatscore.BUILDING:
+        label = L["building"].capitalize()
+        add(wt["building"], parts["building"]["score"], label, label)
+    add(wt["standard"] / 2, flatscore.WASHING.get(L.get("washing", "none"), 0), "Egen vaskemaskine", "Ingen vaskemaskine")
+    add(wt["standard"] / 2, flatscore.LANDLORD.get(L.get("landlord", "mgmt"), 0.6), "Professionel udlejer", None)
+    if L.get("dishwasher") == "yes":  # hårdt filter, ikke en del af scoren: ja er et plus
+        add(FIXED_WEIGHT, 1.0, "Opvaskemaskine", None)
+    if L.get("lift"):
+        add(FIXED_WEIGHT, 1.0, "Elevator", None)
+
+    plus = sorted(((w * (r - PLUS_AT), t) for w, r, t, _ in rows if t and r >= PLUS_AT), reverse=True)
+    minus = sorted(((w * (MINUS_AT - r), t) for w, r, _, t in rows if t and r <= MINUS_AT), reverse=True)
+    return [t for _, t in plus[:limit]], [t for _, t in minus[:limit]]
+
+
 def build_notification(x, listing, meta, result, flags, score_cfg):
+    """Ren tekst: titel, krop, klik-url, prioritet og ntfy-tags (ingen: emojien står i titlen).
+    Kroppen er blokke adskilt af en tom linje: adresse, nøgletal, plusser, minusser, advarsler, rejsetid, kodeord/udkast."""
     verdict = result["verdict"]
-    rooms = listing["rooms"]
-    rooms_s = f"{rooms:g} Zi" if rooms else "? Zi"
-    sqm_s = f"{listing['sqm']} m²" if listing["sqm"] else "? m²"
-    rent_s = f"CHF {listing['rent']:,}".replace(",", "'") if listing["rent"] else "CHF ?"
-    title = f"{'SEND' if verdict == 'send' else 'Tjek'} {result['total']:.0f} | {rent_s} | {rooms_s}, {sqm_s}"
-    lines = [
-        meta.get("address") or "(adresse mangler)",
-        f"Etage: {listing['floor'] if listing['floor'] is not None else '?'} | balkon: {'ja' if listing['balcony'] else 'nej'} | "
-        f"opvask: {listing['dishwasher']} | vask: {listing['washing']}",
-        f"Indflytning: {listing['move_in'] or 'ikke angivet'} | område: {listing['area']} | "
-        f"HB: {'?' if listing.get('hb_km') is None else format(listing['hb_km'], '.1f') + ' km'}",
-    ]
-    w, k = listing.get("work_min"), listing.get("kat_min")
-    if w is None and k is None:
-        lines.append("Rejse: rejsetid ukendt")
-    else:
-        lines.append(f"Rejse: arbejde {'ukendt' if w is None else f'{w} min'} | Katharina {'ukendt' if k is None else f'{k} min'}")
-    lines.append(points_line(result, score_cfg))
-    if result["warnings"]:
-        lines.append("Obs: " + "; ".join(result["warnings"]))
+    title = f"{'🏠' if verdict == 'send' else '🔍'} {result['total']:.0f}/100 · {'SEND' if verdict == 'send' else 'Tjek'}"
+    fl = listing["floor"]
+    rooms, sqm, rent = listing["rooms"], listing["sqm"], listing["rent"]
+    facts = " · ".join([
+        f"CHF {rent:,}".replace(",", "'") if rent else "CHF ?",
+        f"{rooms:g} Zi" if rooms else "? Zi",
+        f"{sqm} m²" if sqm else "? m²",
+        "etage ?" if fl is None else "stue" if fl == 0 else f"{fl}. sal",
+    ])
+    plus, minus = plus_minus(listing, result, score_cfg)
+    warns = list(result["warnings"])
     if meta.get("priority_lock_until"):
-        lines.append(f"Prioritetslås til {meta['priority_lock_until']}")
+        warns.append(f"Prioritetslås til {short_date(meta['priority_lock_until'])}")
+    w, k = listing.get("work_min"), listing.get("kat_min")
+    q = lambda m: "?" if m is None else m
+    travel = "rejsetid ukendt" if w is None and k is None else f"dig {q(w)} min · Katharina {q(k)} min"
+    blocks = [
+        meta.get("address") or "(adresse mangler)",
+        facts,
+        "\n".join("➕ " + t for t in plus),
+        "\n".join("➖ " + t for t in minus),
+        "\n".join("⚠️ " + t for t in warns),
+        travel,
+    ]
     if flags:
-        bits = []
+        lines = []
         if flags.get("code"):
-            bits.append(f"annoncen kræver ordet {flags['code']} i beskeden")
+            lines.append(f"✉️ Kodeord: {flags['code']}")
         if flags.get("furniture"):
-            bits.append("møbler/ablöse nævnt")
-        lines.append("Særligt: " + ", ".join(bits))
-        lines.append("Udkast til besked (sæt foran din standardbesked):")
+            lines.append(("" if flags.get("code") else "🪑 ") + "Møbler/ablöse nævnt i annoncen")  # med kodeord er blokken ✉️
         lines.append(draft_message(x, flags))
-    return title, "\n".join(lines), meta["url"], (4 if verdict == "send" else 3), ["house"] if verdict == "send" else ["mag"]
+        blocks.append("\n".join(lines))
+    return title, "\n\n".join(b for b in blocks if b), meta["url"], (4 if verdict == "send" else 3), []
 
 
 def evaluate(x, score_cfg, cfg=None, cache=None):
@@ -385,6 +450,7 @@ def run(dry=False):
               f"rejse {listing.get('work_min')}/{listing.get('kat_min')} min" if "work_min" in listing else "")
         if result["verdict"] in ("send", "review"):
             title, msg, click, prio, tags = build_notification(x, listing, meta, result, special_flags(x), score_cfg)
+            print("  " + points_line(result, score_cfg))  # point står kun i loggen, ikke i beskeden
             if dry:
                 print("  [dry-run]", title, "\n  " + msg.replace("\n", "\n  "), "\n  ", click)
             else:
@@ -442,6 +508,35 @@ def test_listing():
     if not sent:
         print("FEJL: ingen testbesked sendt")
         return 1
+    return 0
+
+
+def preview(pk):
+    """Henter én annonce, scorer den med rejsetid og printer notifikationen, også ved skip/out. Sender ikke og gemmer ikke:
+    rejsetid slås op i en in-memory-kopi af cachen, som kasseres."""
+    cfg, score_cfg = load_config()
+    try:
+        found = fetch_listings([int(pk)])
+    except Exception as e:
+        print("FEJL:", e)
+        return 1
+    if not found:
+        print("FEJL: ingen annonce med pk", pk)
+        return 1
+    x, cache = found[0], dict(load_commute())
+    ev, skip = evaluate(x, score_cfg, cfg, cache)
+    if skip:
+        print(pk, skip)
+        return 1
+    listing, meta, result = ev
+    if "work_min" not in listing:  # evaluate() slår kun rejsetid op ved send/review; preview altid
+        listing.update(commute_times(x, cfg, cache))
+        result = flatscore.score_listing(listing, score_cfg)
+    title, msg, click, prio, tags = build_notification(x, listing, meta, result, special_flags(x), score_cfg)
+    print("verdict:", result["verdict"], result["total"], "| prioritet", prio)
+    if result["hard"]:
+        print("hårde filtre:", "; ".join(result["hard"]))
+    print(f"\ntitel: {title}\n\n{msg}\n\nklik: {click}\n\n{points_line(result, score_cfg)}")
     return 0
 
 
@@ -513,7 +608,7 @@ def selftest_commute(cfg, score_cfg):
         assert len(calls) == 2 and f"date={next_tuesday().isoformat()}" in calls[0] and "time=08%3A00" in calls[0] and "isArrivalTime=1" in calls[0]
         assert (listing["work_min"], listing["kat_min"]) == (18, 24) and cache == {"1": {"work_min": 18, "kat_min": 24}}
         assert result["verdict"] in ("send", "review")
-        assert "Rejse: arbejde 18 min | Katharina 24 min" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+        assert "\n\ndig 18 min · Katharina 24 min" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
         # cache-hit: ingen HTTP
         calls.clear()
         evaluate(SAMPLE, score_cfg, cfg, cache)
@@ -539,7 +634,7 @@ def selftest_commute(cfg, score_cfg):
         # annoncer der scorer ud/skip eller frasorteres giver aldrig opslag
         http_get_json, calls[:] = fake, []
         poor = {**SAMPLE, "pk": 4, "floor": 0, "attributes": [], "price_display": 2500, "surface_living": 46, "year_built": 2015, "agency": None}
-        for x in ({**SAMPLE, "description": "Wohnung ohne Geschirrspüler"}, {**SAMPLE, "zipcode": 8001}, {**SAMPLE, "description": "Tauschwohnung"}, poor):
+        for x in ({**SAMPLE, "description": "Wohnung ohne Geschirrspüler"}, {**SAMPLE, "price_display": 2600}, {**SAMPLE, "description": "Tauschwohnung"}, poor):
             ev, _ = evaluate(x, score_cfg, cfg, {})
             assert ev is None or ev[2]["verdict"] in ("out", "skip"), ev
         assert evaluate(poor, score_cfg, cfg, {})[0][2]["verdict"] == "skip"
@@ -549,22 +644,54 @@ def selftest_commute(cfg, score_cfg):
 
 
 def selftest_points(score_cfg, listing, meta, result):
-    lines = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1].split("\n")
-    i = next(i for i, l in enumerate(lines) if l.startswith("Point: "))
-    assert lines[i - 1].startswith("Rejse:") and sum(l.startswith("Point: ") for l in lines) == 1, lines
-    parts = re.findall(r"([A-Za-zæøå-]+) (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", lines[i])
-    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "HB-afstand", "pris", "størrelse", "etage", "indflytning", "bygning", "standard"], lines[i]
-    assert [float(p[2]) for p in parts] == [18.2, 18.2, 9.1, 13.6, 9.1, 9.1, 9.1, 9.1, 4.5], lines[i]  # vægt * 100 / 110
-    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "18.2", lines[i]  # SAMPLE har balkon
-    assert parts[2][1] == "9.1", lines[i]  # SAMPLE ligger 2.44 km fra HB: fuld score
+    """points_line er kun til loggen: den må ikke stå i beskeden, men skal stadig give point/maks pr. del."""
+    assert "Point:" not in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+    line = points_line(result, score_cfg)
+    parts = re.findall(r"([A-Za-zæøå-]+) (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", line)
+    assert line.startswith("Point: ") and "\n" not in line
+    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "HB-afstand", "pris", "størrelse", "etage", "indflytning", "bygning", "standard"], line
+    assert [float(p[2]) for p in parts] == [18.2, 18.2, 9.1, 13.6, 9.1, 9.1, 9.1, 9.1, 4.5], line  # vægt * 100 / 110
+    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "18.2", line  # SAMPLE har balkon
+    assert parts[2][1] == "3.4", line  # SAMPLE ligger 2.44 km fra HB: score 0.373
     # maks følger den anvendte config: balkon 40 af sum 130 = 30.8
     heavy = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": 40}}
-    heavy_line = build_notification(SAMPLE, listing, meta, flatscore.score_listing(listing, heavy), {}, heavy)[1]
-    assert "balkon 30.8/30.8," in heavy_line, heavy_line
+    assert "balkon 30.8/30.8," in points_line(flatscore.score_listing(listing, heavy), heavy)
     for bw in range(1, 61):  # afrunding: point må aldrig overstige maks, uanset vægte
         cfg_w = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": bw}}
-        line = build_notification(SAMPLE, listing, meta, flatscore.score_listing(listing, cfg_w), {}, cfg_w)[1].split("\n")[i]
+        line = points_line(flatscore.score_listing(listing, cfg_w), cfg_w)
         assert all(float(a) <= float(b) for a, b in re.findall(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", line)), (bw, line)
+
+
+def selftest_format(score_cfg, listing, meta, result):
+    """Titel, blokrækkefølge og plus/minus-linjer."""
+    title, msg, click, prio, tags = build_notification(SAMPLE, listing, meta, result, special_flags(SAMPLE), score_cfg)
+    assert short_date("2026-12-17T23:59:59+01:00") == "17. dec" and short_date("2027-03-01") == "1. mar"
+    assert "⚠️ Prioritetslås til 17. dec" in build_notification(SAMPLE, listing, {**meta, "priority_lock_until": "2026-12-17T23:59:59+01:00"}, result, {}, score_cfg)[1]
+    assert re.fullmatch(r"[🏠🔍] \d+/100 · (SEND|Tjek)", title) and tags == [], (title, tags)
+    assert title == f"{'🏠' if result['verdict'] == 'send' else '🔍'} {result['total']:.0f}/100 · {'SEND' if result['verdict'] == 'send' else 'Tjek'}"
+    blocks = msg.split("\n\n")
+    assert blocks[0] == "Höfliweg 9, 8055 Zürich" and blocks[1] == "CHF 2'300 · 2.5 Zi · 64 m² · 4. sal", blocks
+    assert blocks[2].startswith("➕ ") and blocks[3].startswith("➖ ") and blocks[4].startswith("⚠️ "), blocks
+    assert blocks[-1].startswith("✉️ Kodeord: IWILLVISIT\nMøbler/ablöse") and "🪑" not in blocks[-1] and "furniture" in blocks[-1], blocks[-1]
+    assert "🪑 Møbler/ablöse" in build_notification(SAMPLE, listing, meta, result, {"furniture": True}, score_cfg)[1]
+    assert "➕ Balkon" in msg and "➕ Opvaskemaskine" in msg and "➖ Langt fra HB (2.4 km)" in msg, msg
+    assert "Point" not in msg and "➕ Elevator" not in msg
+    # etage-tekst: stue og ukendt
+    flo = lambda f: build_notification(SAMPLE, {**listing, "floor": f}, meta, result, {}, score_cfg)[1].split("\n\n")[1]
+    assert flo(0).endswith("· stue") and flo(None).endswith("· etage ?") and flo(2).endswith("· 2. sal")
+    # plusser/minusser: tærskler, tekster, grænse på 5 og rækkefølge
+    pm = lambda limit=99, **kw: plus_minus({**listing, **kw}, flatscore.score_listing({**listing, **kw}, score_cfg), score_cfg, limit)
+    assert "Elevator" in pm(lift=True)[0] and "Elevator" not in pm(lift=False)[0]
+    assert "Ingen balkon" in pm(balcony=False)[1] and "Balkon" not in pm(balcony=False)[0]
+    assert "Ingen vaskemaskine" in pm(washing="none")[1] and "Egen vaskemaskine" in pm(washing="unit")[0]
+    assert "Småt (53 m²)" in pm(sqm=53)[1] and "Rummeligt (70 m²)" in pm(sqm=70)[0] and not any("m²)" in t for t in sum(pm(sqm=60), []) if t.startswith(("Småt", "Rummeligt")))
+    assert "Dyrt pr. m² (44 CHF)" in pm(rent=2200, sqm=50)[1] and "Stueetage" in pm(floor=0)[1] and "Neubau" in pm(building="neubau")[1]
+    assert "Altbau" in pm(building="altbau")[0] and "Tæt på HB (1.2 km)" in pm(hb_km=1.2)[0]
+    assert "Kort til arbejde (15 min)" in pm(work_min=15)[0] and "Lang rejse for Katharina (28 min)" in pm(kat_min=28)[1]
+    assert not any("Opvaskemaskine" in t for t in sum(pm(dishwasher="unknown"), []))
+    many_p, many_m = pm(5, lift=True, balcony=True, building="altbau", hb_km=0.5, work_min=10, kat_min=10, washing="unit", landlord="mgmt", floor=3)
+    assert len(many_p) == 5 and many_p[0] == "Balkon", many_p  # højeste vægt gange afstand fra grænsen først
+    assert len(pm(5, balcony=False, hb_km=5, sqm=46, rent=2500, floor=0, building="neubau", washing="none", work_min=40, kat_min=40)[1]) == 5
 
 
 def selftest_distance(score_cfg):
@@ -572,16 +699,17 @@ def selftest_distance(score_cfg):
     assert haversine_km(*hb, *hb) == 0
     assert 0.99 < haversine_km(hb[0] + 0.009, hb[1], *hb) < 1.01  # 0.009 breddegrader er ca. 1 km
     (listing, meta, result), _ = evaluate(SAMPLE, score_cfg)
-    assert listing["hb_km"] == 2.44 and result["parts"]["distance"]["score"] == 1, listing
-    assert "| HB: 2.4 km" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+    assert listing["hb_km"] == 2.44 and result["parts"]["distance"]["score"] == 0.373, listing
+    assert "➖ Langt fra HB (2.4 km)" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
     at = lambda km: flatscore.score_listing({**listing, "hb_km": km}, score_cfg)["parts"]["distance"]["score"]
-    assert [at(km) for km in (2.5, 3.25, 4.0, 5.0)] == [1, 0.5, 0, 0]
-    # uden koordinater: neutral 0.5, advarsel og "HB: ?" i beskeden
+    assert [at(km) for km in (1.5, 2.25, 3.0, 5.0)] == [1, 0.5, 0, 0]
+    # uden koordinater: neutral 0.5, advarsel, og ingen HB-plus/minus i beskeden
     (listing, meta, result), _ = evaluate({**SAMPLE, "latitude": None, "longitude": None}, score_cfg)
     assert listing["hb_km"] is None and result["parts"]["distance"]["score"] == 0.5, listing
     assert any("HB" in w for w in result["warnings"]), result["warnings"]
     msg = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
-    assert "| HB: ?" in msg and "HB-afstand 4.5/9.1" in msg, msg
+    assert "HB (" not in msg and "HB-afstand 4.5/9.1" in points_line(result, score_cfg), msg
+    assert "Afstand til HB mangler" in msg
     # uden hb i config men med annoncens koordinater: samme neutrale udfald, intet crash
     no_hb = {**score_cfg, "distance": {k: v for k, v in score_cfg["distance"].items() if k != "hb"}}
     (listing, meta, result), _ = evaluate(SAMPLE, no_hb)
@@ -697,7 +825,13 @@ def selftest():
     assert evaluate({**SAMPLE, "description": "Wohnung ohne Geschirrspüler"}, score_cfg)[0][2]["verdict"] == "out"
     assert evaluate({**SAMPLE, "zipcode": 8005, "description": "Kitchen with dishwasher"}, score_cfg)[0][0]["area"] == "kreis5"
     assert extract_pks([{"pk": 5}, {"pk": 6}]) == [5, 6] and extract_pks({"results": [{"pk": 7}]}) == [7]
+    # området uden for de fire er ikke længere et hårdt filter (area_scores.other i config.json), men scorer lavere
+    areas = {a: flatscore.score_listing({**listing, "area": a}, score_cfg) for a in ("wiedikon", "altwiedikon", "enge", "other")}
+    assert areas["other"]["verdict"] != "out" and not any("uden for de fire" in h for h in areas["other"]["hard"]), areas["other"]
+    assert all(areas[a]["total"] > areas["other"]["total"] for a in ("wiedikon", "altwiedikon", "enge")), {a: r["total"] for a, r in areas.items()}
+    assert cfg["search"]["east"] == 8.60
     selftest_points(score_cfg, listing, meta, result)
+    selftest_format(score_cfg, listing, meta, result)
     selftest_distance(score_cfg)
     selftest_ntfy()
     selftest_commute(cfg, score_cfg)
@@ -710,6 +844,8 @@ if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     if arg == "--selftest":
         sys.exit(selftest())
+    elif arg == "--preview":
+        sys.exit(preview(sys.argv[2]) if len(sys.argv) > 2 else print("brug: --preview <pk>") or 2)
     elif arg == "--dump":
         sys.exit(dump())
     elif arg == "--dry-run":

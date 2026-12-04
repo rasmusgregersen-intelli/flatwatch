@@ -14,6 +14,27 @@ Open questions for the owner, one entry each, in this shape:
 
 ## Answered
 
+### 8. Commit the notification/HB/elevator/PLZ change and push it to main?
+- Context: branch notify-format in ~/projects/flatwatch-notify; owner asked to see a live preview before the commit.
+- Recommended: yes, one commit, rebase on the Actions state commits, push to main so the next cron run uses it; selftests pass (`ok 75.5`, `selftest ok`) and `--preview 86376567` shows the new format.
+- Flips if: the preview format is not what the owner wants.
+- If unanswered: the change stays uncommitted and GitHub keeps running the old format.
+- Answer (2026-12-04): commit and push.
+
+### 6. What area score should listings outside the established PLZs get?
+- Context: the PLZ hard filter fires only when the area score is 0; live check 2026-12-04 found 26 listings out on PLZ alone, 8 of them send/review-worthy.
+- Recommended: `area_scores.other` = 40 in config.json: no hard filter, but the established areas (55-90) still lead by 2-5 total points; the 30-min commute filter does the cutting.
+- Flips if: the rescued listings flood the phone (more than ~3 extra notifications a day).
+- If unanswered: PLZ filter stays, listings east of the Limmat stay filtered out.
+- Answer (2026-12-04): 40.
+
+### 7. Widen the search box east from 8.56 to 8.60?
+- Context: east=8.56 cuts Seefeld/Hirslanden/Witikon before scoring; widening adds 36 pins, 7 more send/review-worthy, but most fail Katharina's 30-min limit.
+- Recommended: yes, 8.60; the commute filter removes the far ones, and only new listings cost transport lookups.
+- Flips if: transport API errors or rate limits rise after widening.
+- If unanswered: box stays at 8.56.
+- Answer (2026-12-04): yes, 8.60.
+
 ### 1. Commit the travel-time change and push it to main?
 - Context: the subagent's git commands were refused by the harness, so its finished change sits uncommitted in its worktree.
 - Recommended: yes; both selftests pass (`selftest ok`, `ok 76.4`) and the live simulation made 48 transport calls, all for notify-worthy listings. The dry-run on GitHub needs the code pushed.
