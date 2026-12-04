@@ -14,6 +14,13 @@ Open questions for the owner, one entry each, in this shape:
 
 ## Answered
 
+### 9. Commit the HB-distance travel line and push it to main?
+- Context: branch hb-line; travel line now ends "· HB 0.9 km" (or "HB ?").
+- Recommended: yes; `selftest ok`, `ok 75.5`, `--preview 86605010` shows "dig 12 min · Katharina 19 min · HB 0.9 km".
+- Flips if: the owner wants the distance on another line.
+- If unanswered: stays uncommitted, phone keeps the old travel line.
+- Answer (2026-12-04): commit and push.
+
 ### 8. Commit the notification/HB/elevator/PLZ change and push it to main?
 - Context: branch notify-format in ~/projects/flatwatch-notify; owner asked to see a live preview before the commit.
 - Recommended: yes, one commit, rebase on the Actions state commits, push to main so the next cron run uses it; selftests pass (`ok 75.5`, `selftest ok`) and `--preview 86376567` shows the new format.

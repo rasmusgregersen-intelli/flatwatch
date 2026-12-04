@@ -335,7 +335,8 @@ def build_notification(x, listing, meta, result, flags, score_cfg):
         warns.append(f"Prioritetslås til {short_date(meta['priority_lock_until'])}")
     w, k = listing.get("work_min"), listing.get("kat_min")
     q = lambda m: "?" if m is None else m
-    travel = "rejsetid ukendt" if w is None and k is None else f"dig {q(w)} min · Katharina {q(k)} min"
+    hb = "?" if listing.get("hb_km") is None else f"{listing['hb_km']:.1f} km"
+    travel = ("rejsetid ukendt" if w is None and k is None else f"dig {q(w)} min · Katharina {q(k)} min") + f" · HB {hb}"
     blocks = [
         meta.get("address") or "(adresse mangler)",
         facts,
@@ -608,7 +609,7 @@ def selftest_commute(cfg, score_cfg):
         assert len(calls) == 2 and f"date={next_tuesday().isoformat()}" in calls[0] and "time=08%3A00" in calls[0] and "isArrivalTime=1" in calls[0]
         assert (listing["work_min"], listing["kat_min"]) == (18, 24) and cache == {"1": {"work_min": 18, "kat_min": 24}}
         assert result["verdict"] in ("send", "review")
-        assert "\n\ndig 18 min · Katharina 24 min" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+        assert "\n\ndig 18 min · Katharina 24 min · HB 2.4 km" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
         # cache-hit: ingen HTTP
         calls.clear()
         evaluate(SAMPLE, score_cfg, cfg, cache)
@@ -627,7 +628,7 @@ def selftest_commute(cfg, score_cfg):
         (listing, meta, result), _ = evaluate(SAMPLE, score_cfg, cfg, cache)
         assert result["verdict"] in ("send", "review") and not result["hard"] and cache == {}
         assert any("Rejsetid" in w for w in result["warnings"]) and listing["work_min"] is None
-        assert "rejsetid ukendt" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+        assert "\n\nrejsetid ukendt · HB 2.4 km" in build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
         # uparsbart svar tæller som fejl
         http_get_json = lambda url, tries=3: {"connections": []}
         assert evaluate({**SAMPLE, "pk": 3}, score_cfg, cfg, {})[0][0]["work_min"] is None
@@ -708,6 +709,7 @@ def selftest_distance(score_cfg):
     assert listing["hb_km"] is None and result["parts"]["distance"]["score"] == 0.5, listing
     assert any("HB" in w for w in result["warnings"]), result["warnings"]
     msg = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
+    assert "\n\nrejsetid ukendt · HB ?" in msg, msg
     assert "HB (" not in msg and "HB-afstand 4.5/9.1" in points_line(result, score_cfg), msg
     assert "Afstand til HB mangler" in msg
     # uden hb i config men med annoncens koordinater: samme neutrale udfald, intet crash
