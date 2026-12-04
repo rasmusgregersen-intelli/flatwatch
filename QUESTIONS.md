@@ -14,6 +14,13 @@ Open questions for the owner, one entry each, in this shape:
 
 ## Answered
 
+### 11. Should listings without coordinates be filtered out by the 3 km HB rule?
+- Context: 0a0f272 made over 3 km a hard filter; hb_km is None when Flatfox gives no lat/lon.
+- Recommended: no, keep them with the neutral score and the "Afstand til HB mangler" warning; a missing pin is not evidence of distance, and the commute filter already drops far-off ones.
+- Flips if: such listings notify and turn out to be far away more than once.
+- If unanswered: they stay in, with the warning.
+- Answer (2026-12-04): keep with warning, as built in 0a0f272.
+
 ### 10. Widen the search box north from 47.40 to 47.41?
 - Context: a 3 km circle around HB reaches 47.4048; 47.40 cut a 0.54 km cap.
 - Recommended: yes; covers the full 3 km with ~0.6 km margin, live pins 256 -> 299 (cap 400).

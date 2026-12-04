@@ -2,6 +2,9 @@
 
 ## Landed
 
+- Quiz 2026-12-04 (HB filter): 3/3 right; missed: none; alignment: No, it matches.
+- 2026-12-04 0a0f272, pushed: HB distance over `hard_filters.max_hb_km` 3.0 km is a hard filter (verdict out); exactly 3.0 stays, missing coordinates only warn. Owner got notifications at 3.1 and 3.5 km. Checks: `flatscore.py --selftest` "ok 75.5", `flatwatch.py --selftest` "selftest ok", new assert fails with the check removed, `evaluate()` on SAMPLE moved to 3.35 km -> out. Sonnet critic found nothing.
+- Read this one: `0a0f272` `flatscore.py` (+11/-4), because it adds a hard filter that silently drops listings. Safety fact: the only notify path in run() is gated on verdict send/review (flatwatch.py:452, grep `verdict`), so out never sends.
 - Quiz 2026-12-04 (bbox): 3/3 right; missed: none; alignment: No, it matches.
 - 2026-12-04 3adbf6b, pushed: search box north edge 47.40 -> 47.41 (3 km around HB needs 47.4048). Checks: `flatwatch.py --selftest` "selftest ok"; live pins 299 with 47.41 vs 256 with 47.40, cap 400 (1 snapshot).
 - Read this one: `3adbf6b` `config.json` (+1/-1), because it is the only diff and changes what the pull sees. Safety fact: pins stay under `max_count` 400, so nothing is truncated (live count 299, `load_config` + `search_url` on the real API).
@@ -22,5 +25,6 @@
 
 ## Stale notes fixed
 
+- README.md HB sentence updated inside 0a0f272 (hard filter over 3,0 km); grep for 3,0 km / zero_km found nothing else stale.
 - README.md: search box sentence now names the north edge 47,41.
 - None needed: README.md was updated inside f666693 and 8c23eee (grep for 2.5 km, 4.0 km, 8.56, "forkert område", "Point:" found no stale line).
