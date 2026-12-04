@@ -13,7 +13,7 @@ listing.json:
     (altbau | saniert | mid | neubau | unknown), dishwasher (yes | no | unknown),
     washing (unit | shared | none), landlord (mgmt | private | takeover),
     work_min, kat_min (valgfri; minutter med offentlig transport til de to kontorer),
-    hb_km (valgfri; km i luftlinje til Zürich HB), balcony, lift, temporary (bool)
+    hb_km (valgfri; km i luftlinje til Zürich HB; over max_hb_km er et hårdt filter), balcony, lift, temporary (bool)
 """
 import json
 import sys
@@ -21,12 +21,13 @@ import sys
 DEFAULT_CONFIG = {
     "weights": {"balcony": 20, "location": 20, "distance": 10, "price": 15, "size": 10,
                 "floor": 10, "date": 10, "building": 10, "standard": 5},
-    "distance": {"full_km": 1.5, "zero_km": 3.0},  # luftlinje til Zürich HB: fuld score til og med full_km, 0 fra zero_km
+    "distance": {"full_km": 1.5, "zero_km": 3.0},  # luftlinje til Zürich HB: fuld score til og med full_km, 0 fra zero_km; over hard_filters.max_hb_km er hårdt filter
     "thresholds": {"send": 70, "review": 55},
     "rent_cap_chf": 2500,
     "area_scores": {"wiedikon": 90, "altwiedikon": 85, "enge": 90, "altstetten": 70, "kreis4": 60, "other": 0},
     "hard_filters": {"min_rooms": 2, "min_sqm": 45, "dishwasher_required": True,
-                     "latest_move_in": "2027-06-01", "no_temporary": True, "max_commute_min": 30},
+                     "latest_move_in": "2027-06-01", "no_temporary": True, "max_commute_min": 30,
+                     "max_hb_km": 3.0},
 }
 
 BUILDING = {"altbau": 1.0, "saniert": 0.9, "mid": 0.6, "neubau": 0.3, "unknown": 0.6}
@@ -77,7 +78,7 @@ def _commute_score(minutes):
 
 
 def _distance_score(km, d):
-    """1.0 til og med full_km, lineært ned til 0.0 ved zero_km. Ukendt afstand er neutral."""
+    """1.0 til og med full_km, lineært ned til 0.0 ved zero_km. Ukendt afstand er neutral. Over max_hb_km sorterer det hårde filter fra."""
     return 0.5 if km is None else _clamp((d["zero_km"] - km) / (d["zero_km"] - d["full_km"]), 0, 1)
 
 
@@ -124,6 +125,8 @@ def score_listing(L, cfg=None):
     for key, who in (("work_min", "arbejde"), ("kat_min", "Katharina")):
         if L.get(key) is not None and L[key] > hf["max_commute_min"]:
             hard.append(f"Rejsetid til {who} {L[key]} min over {hf['max_commute_min']} min")
+    if L.get("hb_km") is not None and L["hb_km"] > hf["max_hb_km"]:  # præcis max_hb_km er ok; ukendt afstand giver kun advarsel
+        hard.append(f"{L['hb_km']} km fra HB, over {hf['max_hb_km']} km")
     if hf["dishwasher_required"] and dish == "unknown":
         warns.append("Opvaskemaskine ikke nævnt: tjek tekst eller spørg udlejer")
     if rent is None or not sqm:
@@ -194,6 +197,10 @@ def _selftest():
     assert r["parts"]["distance"]["points"] == 6.1 and not any("HB" in w for w in r["warnings"]), r  # 2.0 km: 0.667 * 9.09
     assert dist(None)["parts"]["distance"]["score"] == 0.5 and any("HB" in w for w in dist(None)["warnings"])
     assert round(dist(1.5)["total"] - dist(3.0)["total"], 1) == 9.1  # vægt 10 af 110
+    # over 3.0 km er et hårdt filter; præcis 3.0 og ukendt afstand er ikke
+    far = dist(3.1)
+    assert far["verdict"] == "out" and any("HB" in h for h in far["hard"]), far
+    assert dist(3.0)["verdict"] != "out" and dist(None)["verdict"] != "out"
     # etage: elevator giver fuld score fra 2. sal; uden elevator uændret
     fl = lambda floor, lift: _floor_score(floor, lift)
     assert fl(5, True) == 1.0 and fl(5, False) == 0.55 and fl(2, True) == 1.0 and fl(1, True) == 0.8 and fl(0, True) == 0.3
