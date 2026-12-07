@@ -243,7 +243,7 @@ def draft_message(x, flags):
     return " ".join(parts)
 
 
-POINT_LABELS = {"balcony": "balkon", "location": "beliggenhed", "distance": "HB-afstand", "price": "pris", "size": "størrelse",
+POINT_LABELS = {"balcony": "balkon", "location": "beliggenhed", "distance": "HB-afstand", "price": "pris", "rent": "husleje", "size": "størrelse",
                 "floor": "etage", "date": "indflytning", "building": "bygning", "standard": "standard"}
 
 
@@ -295,6 +295,9 @@ def plus_minus(listing, result, score_cfg, limit=5):
         add(wt["distance"], parts["distance"]["score"], f"Tæt på HB ({km:.1f} km)", f"Langt fra HB ({km:.1f} km)")
     if rent is not None and sqm:
         add(wt["price"], parts["price"]["score"], f"Billigt pr. m² ({rent / sqm:.0f} CHF)", f"Dyrt pr. m² ({rent / sqm:.0f} CHF)")
+    if rent is not None:
+        r = f"CHF {rent:,}".replace(",", "'")
+        add(wt["rent"], parts["rent"]["score"], f"Lav husleje ({r})", f"Høj husleje ({r})")
     if sqm:
         add(wt["size"], parts["size"]["score"], f"Rummeligt ({sqm} m²)", f"Småt ({sqm} m²)")
     if fl is not None:
@@ -650,13 +653,13 @@ def selftest_points(score_cfg, listing, meta, result):
     line = points_line(result, score_cfg)
     parts = re.findall(r"([A-Za-zæøå-]+) (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)", line)
     assert line.startswith("Point: ") and "\n" not in line
-    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "HB-afstand", "pris", "størrelse", "etage", "indflytning", "bygning", "standard"], line
-    assert [float(p[2]) for p in parts] == [18.2, 18.2, 9.1, 13.6, 9.1, 9.1, 9.1, 9.1, 4.5], line  # vægt * 100 / 110
-    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "18.2", line  # SAMPLE har balkon
-    assert parts[2][1] == "3.4", line  # SAMPLE ligger 2.44 km fra HB: score 0.373
-    # maks følger den anvendte config: balkon 40 af sum 130 = 30.8
+    assert [p[0] for p in parts] == ["balkon", "beliggenhed", "HB-afstand", "pris", "husleje", "størrelse", "etage", "indflytning", "bygning", "standard"], line
+    assert [float(p[2]) for p in parts] == [15.4, 15.4, 7.7, 11.5, 15.4, 7.7, 7.7, 7.7, 7.7, 3.8], line  # vægt * 100 / 130
+    assert all(float(p[1]) <= float(p[2]) for p in parts) and parts[0][1] == "15.4", line  # SAMPLE har balkon
+    assert parts[2][1] == "2.9", line  # SAMPLE ligger 2.44 km fra HB: score 0.373
+    # maks følger den anvendte config: balkon 40 af sum 150 = 26.7
     heavy = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": 40}}
-    assert "balkon 30.8/30.8," in points_line(flatscore.score_listing(listing, heavy), heavy)
+    assert "balkon 26.7/26.7," in points_line(flatscore.score_listing(listing, heavy), heavy)
     for bw in range(1, 61):  # afrunding: point må aldrig overstige maks, uanset vægte
         cfg_w = {**score_cfg, "weights": {**score_cfg["weights"], "balcony": bw}}
         line = points_line(flatscore.score_listing(listing, cfg_w), cfg_w)
@@ -710,7 +713,7 @@ def selftest_distance(score_cfg):
     assert any("HB" in w for w in result["warnings"]), result["warnings"]
     msg = build_notification(SAMPLE, listing, meta, result, {}, score_cfg)[1]
     assert "\n\nrejsetid ukendt · HB ?" in msg, msg
-    assert "HB (" not in msg and "HB-afstand 4.5/9.1" in points_line(result, score_cfg), msg
+    assert "HB (" not in msg and "HB-afstand 3.8/7.7" in points_line(result, score_cfg), msg
     assert "Afstand til HB mangler" in msg
     # uden hb i config men med annoncens koordinater: samme neutrale udfald, intet crash
     no_hb = {**score_cfg, "distance": {k: v for k, v in score_cfg["distance"].items() if k != "hb"}}

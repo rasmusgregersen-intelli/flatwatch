@@ -14,16 +14,19 @@ listing.json:
     washing (unit | shared | none), landlord (mgmt | private | takeover),
     work_min, kat_min (valgfri; minutter med offentlig transport til de to kontorer),
     hb_km (valgfri; km i luftlinje til Zürich HB; over max_hb_km er et hårdt filter), balcony, lift, temporary (bool)
+
+Husleje scorer to gange: pr. m² ("price") og absolut ("rent": fuld til rent_full_chf, lineært til 0 ved rent_cap_chf).
 """
 import json
 import sys
 
 DEFAULT_CONFIG = {
-    "weights": {"balcony": 20, "location": 20, "distance": 10, "price": 15, "size": 10,
+    "weights": {"balcony": 20, "location": 20, "distance": 10, "price": 15, "rent": 20, "size": 10,
                 "floor": 10, "date": 10, "building": 10, "standard": 5},
     "distance": {"full_km": 1.5, "zero_km": 3.0},  # luftlinje til Zürich HB: fuld score til og med full_km, 0 fra zero_km; over hard_filters.max_hb_km er hårdt filter
     "thresholds": {"send": 70, "review": 55},
-    "rent_cap_chf": 2500,
+    "rent_cap_chf": 2500,  # hårdt loft: over er "out"
+    "rent_full_chf": 2000,  # fuld husleje-score til og med; lineært ned til 0 ved rent_cap_chf
     "area_scores": {"wiedikon": 90, "altwiedikon": 85, "enge": 90, "altstetten": 70, "kreis4": 60, "other": 0},
     "hard_filters": {"min_rooms": 2, "min_sqm": 45, "dishwasher_required": True,
                      "latest_move_in": "2027-06-01", "no_temporary": True, "max_commute_min": 30,
@@ -140,6 +143,7 @@ def score_listing(L, cfg=None):
 
     per_sqm = rent / sqm if rent is not None and sqm else None
     price_s = 0.5 if per_sqm is None else _clamp(1 - (per_sqm - 30) / 20, 0, 1)
+    rent_s = 0.5 if rent is None else _clamp((cfg["rent_cap_chf"] - rent) / (cfg["rent_cap_chf"] - cfg["rent_full_chf"]), 0, 1)
     size_s = 0.5 if sqm is None else _clamp((sqm - 45) / 30, 0, 1)
     commute = (_commute_score(L.get("work_min")) + _commute_score(L.get("kat_min"))) / 2
     loc_s = 0.5 * (areas.get(area, 0) / 100) + 0.5 * commute
@@ -150,6 +154,7 @@ def score_listing(L, cfg=None):
         "location": loc_s,
         "distance": _distance_score(L.get("hb_km"), cfg["distance"]),
         "price": price_s,
+        "rent": rent_s,
         "size": size_s,
         "floor": _floor_score(L.get("floor"), L.get("lift")),
         "date": _date_score(move_in),
@@ -182,10 +187,14 @@ ZENTRAL = {
 
 def _selftest():
     r = score_listing(ZENTRAL)
-    assert r["total"] == 75.5 and r["verdict"] == "send", r
+    assert r["total"] == 73.5 and r["verdict"] == "send", r
     assert score_listing({**ZENTRAL, "dishwasher": "unknown"})["verdict"] == "review"
     assert score_listing({**ZENTRAL, "dishwasher": "no"})["verdict"] == "out"
     assert score_listing({**ZENTRAL, "rent": 2600})["verdict"] == "out"
+    # husleje: fuld score til og med 2000, lineært til 0 ved loftet 2500; 2400 er en ulempe der vælter send til review
+    rs = lambda rent: score_listing({**ZENTRAL, "rent": rent})
+    assert [rs(x)["parts"]["rent"]["score"] for x in (1800, 2000, 2400, 2500)] == [1, 1, 0.2, 0]
+    assert rs(2400)["verdict"] == "review" and score_listing({**ZENTRAL, "rent": None})["parts"]["rent"]["score"] == 0.5
     assert score_listing({**ZENTRAL, "area": "other"})["verdict"] == "out"
     k4 = score_listing({**ZENTRAL, "area": "kreis4"})
     assert k4["verdict"] != "out" and k4["total"] < r["total"], k4
@@ -194,9 +203,9 @@ def _selftest():
     # HB-afstand: 10/10 til og med 1.5 km, lineært til 0 ved 3.0 km, neutral 0.5 plus advarsel uden koordinater
     dist = lambda km: score_listing({**ZENTRAL, "hb_km": km})
     assert [dist(km)["parts"]["distance"]["score"] for km in (0, 1.5, 2.25, 3.0, 6.0)] == [1, 1, 0.5, 0, 0]
-    assert r["parts"]["distance"]["points"] == 6.1 and not any("HB" in w for w in r["warnings"]), r  # 2.0 km: 0.667 * 9.09
+    assert r["parts"]["distance"]["points"] == 5.1 and not any("HB" in w for w in r["warnings"]), r  # 2.0 km: 0.667 * 7.69
     assert dist(None)["parts"]["distance"]["score"] == 0.5 and any("HB" in w for w in dist(None)["warnings"])
-    assert round(dist(1.5)["total"] - dist(3.0)["total"], 1) == 9.1  # vægt 10 af 110
+    assert round(dist(1.5)["total"] - dist(3.0)["total"], 1) == 7.7  # vægt 10 af 130
     # over 3.0 km er et hårdt filter; præcis 3.0 og ukendt afstand er ikke
     far = dist(3.1)
     assert far["verdict"] == "out" and any("HB" in h for h in far["hard"]), far
